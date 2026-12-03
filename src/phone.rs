@@ -19,9 +19,11 @@ use crate::audio::{AudioSelection, CallAudio, DeviceList};
 use crate::library::{self, CallLog, Record};
 use crate::recording;
 use crate::ringer::Ringer;
+use crate::sip_feedback;
 
 const ACTION_TIMEOUT: Duration = Duration::from_secs(5);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(45);
+const NO_ANSWER: &str = "No answer. Nobody picked up within 45 seconds.";
 
 pub enum Action {
     Register {
@@ -94,6 +96,8 @@ pub struct Status {
     pub call: Option<CallStatus>,
     pub audio: AudioSelection,
     pub notice: Option<String>,
+    /// Why the last call did not connect, in plain language.
+    pub call_error: Option<String>,
     pub record_calls: bool,
     pub recording_error: Option<String>,
 }
@@ -239,6 +243,7 @@ impl PhoneHandle {
             call: None,
             audio: AudioSelection::default(),
             notice,
+            call_error: None,
             record_calls,
             recording_error,
         };
@@ -531,6 +536,7 @@ impl Phone {
         self.status.registration = Registration::Registering;
         self.status.registration_error = None;
         self.status.notice = None;
+        self.status.call_error = None;
         self.update();
 
         let result = self.open_link(account, password).await;
@@ -628,6 +634,7 @@ impl Phone {
         self.status.registration = Registration::Offline;
         self.status.registration_error = None;
         self.status.notice = None;
+        self.status.call_error = None;
         self.update();
     }
 
@@ -664,6 +671,7 @@ impl Phone {
             deadline: Instant::now() + DIAL_TIMEOUT,
         });
         self.status.notice = None;
+        self.status.call_error = None;
         tracing::info!("Outgoing call started");
         Ok(())
     }
@@ -718,6 +726,7 @@ impl Phone {
         self.watch_call_end(&call);
         let muted = Arc::new(AtomicBool::new(false));
         self.status.notice = None;
+        self.status.call_error = None;
         self.status.recording_error = None;
         let recordings = self.account_path.with_file_name("recordings");
         let record_to = self.status.record_calls.then_some(recordings.as_path());
@@ -867,6 +876,7 @@ impl Phone {
                 self.log = Some(log);
                 self.call = Some(Call::Incoming(incoming));
                 self.status.notice = None;
+                self.status.call_error = None;
                 tracing::info!("Incoming call ringing");
             }
             EndpointEvent::CallProgress {
@@ -894,14 +904,14 @@ impl Phone {
                 status_code,
                 ..
             } if active.as_ref() == Some(&call_id) => {
-                let notice = match status_code {
-                    408 | 480 => "The peer did not answer.",
-                    486 | 600 => "The peer is busy.",
-                    487 => "Call canceled.",
-                    603 => "Call declined.",
-                    _ => "The SIP call could not be established.",
-                };
-                self.finish_call(notice);
+                tracing::info!(status = status_code, "SIP call failed");
+                if status_code == 487 {
+                    self.finish_call("Call canceled.");
+                } else {
+                    self.finish_call("");
+                    self.status.notice = None;
+                    self.status.call_error = Some(sip_feedback::call_failure(status_code));
+                }
             }
             EndpointEvent::SipTrace(trace) => {
                 log_teardown_trace(&trace);
@@ -913,8 +923,10 @@ impl Phone {
             {
                 tracing::warn!("Endpoint reported a network error");
                 self.disconnect().await;
-                self.status.notice =
-                    Some("The SIP connection failed. Register again to reconnect.".into());
+                self.status.registration_error = Some(
+                    "Lost the connection to the PBX. Check your network, then sign in again."
+                        .into(),
+                );
             }
             _ => return,
         }
@@ -941,10 +953,19 @@ impl Phone {
                 _ => link.registration_deadline = None,
             }
         }
-        self.status.registration_error = if self.status.registration == Registration::Failed {
-            Some("Registration failed. Check the SIP account and PBX connection.".into())
-        } else {
-            None
+        self.status.registration_error = match self.status.registration {
+            // A polled snapshot can lose the status code an earlier event
+            // carried; keep the more specific message in that case.
+            Registration::Failed => {
+                let generic = sip_feedback::registration_failure(None);
+                let latest = sip_feedback::registration_failure(info.last_failure.as_deref());
+                if latest != generic {
+                    Some(latest)
+                } else {
+                    self.status.registration_error.take().or(Some(generic))
+                }
+            }
+            _ => None,
         };
     }
 
@@ -993,7 +1014,8 @@ impl Phone {
         match &mut self.call {
             Some(Call::Outgoing { deadline, .. }) if Instant::now() >= *deadline => {
                 self.hang_up().await;
-                self.status.notice = Some("The peer did not answer.".into());
+                self.status.notice = None;
+                self.status.call_error = Some(NO_ANSWER.into());
                 self.update();
             }
             Some(Call::Ending { deadline, .. }) if Instant::now() >= *deadline => {
@@ -1298,7 +1320,8 @@ mod pbx_tests {
         .await
         .unwrap();
         wait_for(&phone, |status| {
-            status.call.is_none() && status.notice.as_deref() == Some("The peer is busy.")
+            status.call.is_none()
+                && status.call_error.as_deref() == Some("The person you called is busy. (486)")
         })
         .await;
         action(
@@ -1484,6 +1507,7 @@ mod hangup_tests {
             call: None,
             audio: AudioSelection::default(),
             notice: None,
+            call_error: None,
             record_calls: false,
             recording_error: None,
         };

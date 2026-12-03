@@ -291,6 +291,7 @@ impl SoftphoneApp {
                     .or(status.registration_error.as_deref()),
                 c.danger,
             ),
+            (status.call_error.as_deref(), c.danger),
             (status.notice.as_deref(), c.muted),
             (status.recording_error.as_deref(), c.danger),
         ] {

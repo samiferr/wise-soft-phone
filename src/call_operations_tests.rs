@@ -42,6 +42,7 @@ impl Pair {
             call: None,
             audio: AudioSelection::default(),
             notice: None,
+            call_error: None,
             record_calls: false,
             recording_error: None,
         };
@@ -385,8 +386,37 @@ async fn outgoing_cancellation_and_busy_response_release_call() {
         .busy()
         .await
         .unwrap();
-    pair.wait(|s| s.call.is_none() && s.notice.as_deref() == Some("The peer is busy."))
+    pair.wait(|s| {
+        s.call.is_none() && s.call_error.as_deref() == Some("The person you called is busy. (486)")
+    })
+    .await;
+    // Every other refusal reaches the user as a plain-language reason.
+    for (status, expected) in [
+        (480, "no phone is signed in to that extension"),
+        (404, "That number does not exist"),
+        (603, "declined the call"),
+        (503, "temporarily unavailable"),
+    ] {
+        pair.action(Action::Dial {
+            target: pair.remote_target.clone(),
+        })
+        .await
+        .unwrap();
+        pair.remote
+            .wait_for_incoming()
+            .await
+            .unwrap()
+            .reject(status, "Test refusal")
+            .await
+            .unwrap();
+        pair.wait(|s| {
+            s.call.is_none()
+                && s.call_error.as_deref().is_some_and(|error| {
+                    error.contains(expected) && error.ends_with(&format!("({status})"))
+                })
+        })
         .await;
+    }
     pair.close().await;
 }
 
@@ -581,6 +611,7 @@ async fn direct_phone() -> (Phone, Endpoint) {
         call: None,
         audio: AudioSelection::default(),
         notice: None,
+        call_error: None,
         record_calls: false,
         recording_error: None,
     };
@@ -698,8 +729,8 @@ async fn outgoing_no_answer_deadline_sends_cancel() {
     *deadline = Instant::now() - Duration::from_secs(1);
     phone.tick().await;
     assert_eq!(
-        phone.status.notice.as_deref(),
-        Some("The peer did not answer.")
+        phone.status.call_error.as_deref(),
+        Some("No answer. Nobody picked up within 45 seconds.")
     );
     let (size, _) = timeout(Duration::from_secs(3), edge.recv_from(&mut buffer))
         .await
