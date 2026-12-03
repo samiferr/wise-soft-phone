@@ -60,6 +60,24 @@ The app supports one account and one call. RVoIP refreshes registration. After a
 
 Incoming calls request desktop attention, show answer controls, and ring through the selected speaker. Ringing stops when you answer, decline, disconnect, or the caller cancels. Keep the app running to receive calls. Closing the window ends the call and unregisters, with a time limit on shutdown.
 
+## When a call or sign-in fails
+
+The app explains every SIP failure in red under the keypad or sign-in form, with the SIP status code in parentheses so you can match it against the PBX log. For example:
+
+| Code | Message (short) | What it usually means |
+| --- | --- | --- |
+| 401 / 407 at sign-in | Wrong username or password | Check the SIP username and password. |
+| 403 | The PBX refused this account / call | Wrong server name, or the account is not allowed to make that call. |
+| 404 | That number does not exist | The extension is not on the PBX. |
+| 480 | The person you called is unavailable | No phone is signed in to that extension right now. |
+| 486 / 600 | The person you called is busy | |
+| 488 / 606 | The other phone cannot use the same audio format | Codec mismatch. |
+| 503 | The PBX is temporarily unavailable or overloaded | Try again in a moment. |
+| 603 | The person you called declined the call | |
+| none | No answer / Lost the connection to the PBX | Nobody picked up within 45 seconds, or the network dropped. |
+
+Every other 4xx, 5xx and 6xx code gets a general message for its class. The full list is in `src/sip_feedback.rs`.
+
 ## Asterisk interoperability
 
 Use a reachable PJSIP extension with Digest authentication, `allow=ulaw,alaw`, `dtmf_mode=rfc4733`, and `direct_media=no`. Configure `rewrite_contact=yes` and `force_rport=yes` as needed. For secure calls, enable TLS with a trusted certificate and `media_encryption=sdes`.

@@ -9,6 +9,7 @@ mod phone;
 mod player;
 mod recording;
 mod ringer;
+mod sip_feedback;
 mod ui;
 
 use std::{sync::Arc, time::Duration};
