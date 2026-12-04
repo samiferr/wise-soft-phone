@@ -7,6 +7,7 @@ pub const PHONE_SIZE: Vec2 = vec2(78.0 * 96.0 / 25.4, 163.4 * 96.0 / 25.4);
 
 /// Size of the window used to preview the Android layout on a desktop
 /// (a typical 411 x 891 dp phone). See `SOFTPHONE_ANDROID_LAYOUT`.
+#[cfg(not(target_os = "android"))]
 pub const PREVIEW_SIZE: Vec2 = vec2(411., 891.);
 
 /// Whether the Android layout is used: always on Android, and on a desktop when

@@ -16,8 +16,10 @@ mod design;
 mod mobile_tests;
 mod screens;
 use crate::library::{self, AddressBook, CallType, Contact};
+#[cfg(not(target_os = "android"))]
+pub use design::PREVIEW_SIZE;
 use design::*;
-pub use design::{PHONE_SIZE, PREVIEW_SIZE, android_layout};
+pub use design::{PHONE_SIZE, android_layout};
 use std::path::PathBuf;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Hash)]
