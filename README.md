@@ -41,7 +41,7 @@ rustup target add aarch64-linux-android
 android/package-apk.sh
 ```
 
-The script builds and verifies `dist/wise-softphone-0.2.0-arm64-v8a.apk`. It creates the signing key and password in the private, Git-ignored `.android-signing/` directory on the first build. Back up that directory securely to sign subsequent updates with the same identity. Saved SIP passwords on Android use an Android Keystore key.
+The script builds and verifies `dist/wise-softphone-0.2.1-arm64-v8a.apk`. It creates the signing key and password in the private, Git-ignored `.android-signing/` directory on the first build. Back up that directory securely to sign subsequent updates with the same identity. Saved SIP passwords on Android use an Android Keystore key.
 
 ### Android layout
 

@@ -25,7 +25,7 @@ fi
 
 unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
 aligned=android/app/build/wise-softphone-aligned.apk
-out=dist/wise-softphone-0.2.0-arm64-v8a.apk
+out=dist/wise-softphone-0.2.1-arm64-v8a.apk
 mkdir -p dist
 "$tools/zipalign" -P 16 -f 4 "$unsigned" "$aligned"
 "$tools/apksigner" sign --ks "$store" --ks-key-alias wise-softphone \
