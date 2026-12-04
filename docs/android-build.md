@@ -1,6 +1,6 @@
 # Android APK build guide
 
-This guide covers the mobile packaging toolchain for the ARM64 Android distribution. The seven system views describe the desktop process; this page explains how to rebuild `dist/wise-softphone-0.2.0-arm64-v8a.apk` from source. Linux is the tested platform. The commands below target Debian/Ubuntu.
+This guide covers the mobile packaging toolchain for the ARM64 Android distribution. The seven system views describe the desktop process; this page explains how to rebuild `dist/wise-softphone-0.2.1-arm64-v8a.apk` from source. Linux is the tested platform. The commands below target Debian/Ubuntu.
 
 ## What the build needs
 
@@ -76,7 +76,7 @@ android/package-apk.sh
 The script prints the absolute path of the signed, verified APK when it finishes:
 
 ```
-dist/wise-softphone-0.2.0-arm64-v8a.apk
+dist/wise-softphone-0.2.1-arm64-v8a.apk
 ```
 
 Open it on the phone and allow microphone access for calls. Keep the app open to receive incoming calls; Android may suspend the SIP connection in the background.
