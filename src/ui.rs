@@ -4,7 +4,7 @@ use crate::{
     phone::{Action, CallPhase, PhoneHandle, Registration, Status},
     player::{Player, PlayerState},
 };
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, RichText, Vec2, vec2};
 use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
@@ -12,10 +12,12 @@ use std::{
 use tokio::runtime::Handle;
 
 mod design;
+#[cfg(test)]
+mod mobile_tests;
 mod screens;
 use crate::library::{self, AddressBook, CallType, Contact};
-pub use design::PHONE_SIZE;
 use design::*;
+pub use design::{PHONE_SIZE, PREVIEW_SIZE, android_layout};
 use std::path::PathBuf;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -89,6 +91,19 @@ pub struct SoftphoneApp {
     error: Option<String>,
     connected: Option<(String, Instant)>,
     playback: Option<(String, Player)>,
+    /// Use the full-screen Android layout instead of the desktop phone emulation.
+    mobile: bool,
+    /// Chosen appearance: `Some(dark)`, or `None` to follow the system.
+    theme: Option<bool>,
+}
+
+/// Applies the saved appearance: a fixed theme, or the system setting.
+fn apply_theme(ctx: &egui::Context, dark: Option<bool>) {
+    ctx.set_theme(match dark {
+        Some(true) => egui::ThemePreference::Dark,
+        Some(false) => egui::ThemePreference::Light,
+        None => egui::ThemePreference::System,
+    });
 }
 
 impl SoftphoneApp {
@@ -99,15 +114,11 @@ impl SoftphoneApp {
         account_path: PathBuf,
     ) -> Self {
         let ctx = &cc.egui_ctx;
-        configure(ctx);
+        let mobile = android_layout();
+        configure(ctx, mobile);
         let theme = library::load::<Option<bool>>(&account_path.with_file_name("appearance.json"));
-        if let Ok(Some(dark)) = theme {
-            ctx.set_theme(if dark {
-                egui::Theme::Dark
-            } else {
-                egui::Theme::Light
-            });
-        }
+        let saved = theme.clone().ok().flatten();
+        apply_theme(ctx, saved);
         let account = phone.status.borrow().account.clone();
         let (sender, replies) = mpsc::channel();
         // Wake even when minimized so incoming calls can request user attention.
@@ -138,6 +149,8 @@ impl SoftphoneApp {
             error: theme.err(),
             connected: None,
             playback: None,
+            mobile,
+            theme: saved,
         };
         app.scan(ctx);
         app
@@ -244,6 +257,22 @@ impl SoftphoneApp {
     fn call_controls(&mut self, ui: &mut egui::Ui, call: &crate::phone::CallStatus) -> egui::Rect {
         let mut hangup_rect = egui::Rect::NOTHING;
         let available = self.can_dispatch(false);
+        let m = Metrics::of(ui);
+        // On Android the call buttons share the full width and are easy to hit.
+        let buttons = if call.phase == CallPhase::Connected || call.phase == CallPhase::Incoming {
+            2.
+        } else {
+            1.
+        };
+        let size = if m.mobile {
+            vec2(
+                ((ui.available_width() - ui.spacing().item_spacing.x * (buttons - 1.)) / buttons)
+                    .floor(),
+                m.button,
+            )
+        } else {
+            Vec2::ZERO
+        };
         ui.push_id("active_call_controls", |ui| {
             ui.horizontal(|ui| {
                 if call.phase == CallPhase::Incoming {
@@ -251,7 +280,8 @@ impl SoftphoneApp {
                         .add_enabled(
                             available,
                             egui::Button::new(RichText::new("Answer").color(Color32::WHITE))
-                                .fill(Color32::from_rgb(26, 105, 78)),
+                                .fill(Color32::from_rgb(26, 105, 78))
+                                .min_size(size),
                         )
                         .clicked()
                     {
@@ -263,7 +293,7 @@ impl SoftphoneApp {
                         );
                     }
                     if ui
-                        .add_enabled(available, egui::Button::new("Decline"))
+                        .add_enabled(available, egui::Button::new("Decline").min_size(size))
                         .clicked()
                     {
                         self.dispatch(
@@ -278,7 +308,8 @@ impl SoftphoneApp {
                         && ui
                             .add_enabled(
                                 available,
-                                egui::Button::new(if call.muted { "Unmute" } else { "Mute" }),
+                                egui::Button::new(if call.muted { "Unmute" } else { "Mute" })
+                                    .min_size(size),
                             )
                             .clicked()
                     {
@@ -300,7 +331,8 @@ impl SoftphoneApp {
                             })
                             .color(Color32::WHITE),
                         )
-                        .fill(Color32::from_rgb(139, 48, 60)),
+                        .fill(Color32::from_rgb(139, 48, 60))
+                        .min_size(size),
                     );
                     hangup_rect = hangup.rect;
                     if hangup.clicked() {
@@ -429,7 +461,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut app = test_app(temp.path().join("account.json"));
         let ctx = egui::Context::default();
-        configure(&ctx);
+        configure(&ctx, false);
         let mut status = app.phone.status.borrow().clone();
         status.account.username = "1001".into();
         status.account.registrar = "example.test".into();
@@ -518,7 +550,7 @@ mod tests {
         app.phone.shutdown().await;
     }
 
-    fn test_app(account_path: PathBuf) -> SoftphoneApp {
+    pub(super) fn test_app(account_path: PathBuf) -> SoftphoneApp {
         let phone = Arc::new(PhoneHandle::start(account_path.clone()));
         let (sender, replies) = mpsc::channel();
         SoftphoneApp {
@@ -541,6 +573,8 @@ mod tests {
             error: None,
             connected: None,
             playback: None,
+            mobile: false,
+            theme: None,
         }
     }
 
@@ -639,7 +673,7 @@ mod tests {
     #[test]
     fn switch_flips_on_click_and_is_inert_when_disabled() {
         let ctx = egui::Context::default();
-        configure(&ctx);
+        configure(&ctx, false);
         let mut value = false;
         let rect = std::cell::Cell::new(egui::Rect::NOTHING);
         let frame = |ctx: &egui::Context, enabled: bool, value: &mut bool, events| {
@@ -689,7 +723,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut app = test_app(temp.path().join("account.json"));
         let ctx = egui::Context::default();
-        configure(&ctx);
+        configure(&ctx, false);
         let mut status = app.phone.status.borrow().clone();
         status.history = Arc::new(vec![library::Record {
             peer: "Test caller".into(),

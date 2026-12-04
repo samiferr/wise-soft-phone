@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the app's background so there is no flash before the first frame. -->
+    <color name="wise_background">#f7f8f3</color>
+</resources>
