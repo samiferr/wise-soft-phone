@@ -54,6 +54,30 @@ fn desktop_log_directory() -> std::path::PathBuf {
     }
 }
 
+/// The desktop window is a fixed, phone-sized frame. With
+/// `SOFTPHONE_ANDROID_LAYOUT` set it is a resizable window for checking the
+/// Android layout. The Android activity ignores these settings.
+#[cfg(not(target_os = "android"))]
+fn viewport() -> eframe::egui::ViewportBuilder {
+    use eframe::egui::ViewportBuilder;
+    if ui::android_layout() {
+        return ViewportBuilder::default()
+            .with_inner_size(ui::PREVIEW_SIZE)
+            .with_min_inner_size([240.0, 240.0]);
+    }
+    ViewportBuilder::default()
+        .with_inner_size(ui::PHONE_SIZE)
+        .with_max_inner_size(ui::PHONE_SIZE)
+        .with_min_inner_size([240.0, 360.0])
+        .with_maximize_button(false)
+        .with_resizable(false)
+}
+
+#[cfg(target_os = "android")]
+fn viewport() -> eframe::egui::ViewportBuilder {
+    Default::default()
+}
+
 fn run(directory: std::path::PathBuf, native_options: eframe::NativeOptions) -> eframe::Result {
     #[cfg(target_os = "android")]
     diagnostics::init(directory.join("logs"));
@@ -73,12 +97,7 @@ fn run(directory: std::path::PathBuf, native_options: eframe::NativeOptions) -> 
     let result = eframe::run_native(
         "Softphone",
         eframe::NativeOptions {
-            viewport: eframe::egui::ViewportBuilder::default()
-                .with_inner_size(ui::PHONE_SIZE)
-                .with_max_inner_size(ui::PHONE_SIZE)
-                .with_min_inner_size([240.0, 360.0])
-                .with_maximize_button(false)
-                .with_resizable(false),
+            viewport: viewport(),
             renderer: eframe::Renderer::Glow,
             ..native_options
         },

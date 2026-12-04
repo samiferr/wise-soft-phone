@@ -1,8 +1,8 @@
 use super::*;
 use chrono::{Local, TimeZone};
 use egui::{
-    Align, Align2, Button, FontId, Frame, Label, Layout, Rect, ScrollArea, Sense, Stroke, Ui,
-    UiBuilder, pos2, vec2,
+    Align, Align2, Button, Frame, Label, Layout, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder,
+    pos2, vec2,
 };
 
 fn region(parent: &mut Ui, id: &'static str, rect: Rect) -> Ui {
@@ -21,7 +21,7 @@ fn inset(rect: Rect, x: f32) -> Rect {
 }
 
 impl SoftphoneApp {
-    fn navigate(&mut self, page: Page) {
+    pub(super) fn navigate(&mut self, page: Page) {
         if page != Page::History {
             self.close_recording();
         }
@@ -74,15 +74,36 @@ impl SoftphoneApp {
         }
     }
 
-    fn set_theme(&mut self, ui: &Ui, dark: bool) {
-        ui.ctx().set_theme(if dark {
-            egui::Theme::Dark
-        } else {
-            egui::Theme::Light
-        });
+    /// Applies and saves the appearance: `Some(dark)` forces a theme, `None`
+    /// follows the system setting.
+    fn set_theme(&mut self, ui: &Ui, dark: Option<bool>) {
+        apply_theme(ui.ctx(), dark);
+        self.theme = dark;
         if let Err(e) = library::save(&self.account_path.with_file_name("appearance.json"), &dark) {
             self.error = Some(e);
         }
+    }
+
+    /// Handles the Android Back button. Returns whether it moved somewhere, so an
+    /// unhandled press at the top level keeps the system behaviour. Back never
+    /// ends a call.
+    pub(super) fn go_back(&mut self, calling: bool) -> bool {
+        if calling {
+            return false;
+        }
+        if self.nav.drawer {
+            self.nav.drawer = false;
+        } else if self.nav.searching {
+            self.nav.searching = false;
+            self.nav.query.clear();
+        } else if self.nav.page == Page::AddContact {
+            self.navigate(Page::Contacts);
+        } else if self.nav.page != Page::History && self.nav.signed_in {
+            self.navigate(Page::History);
+        } else {
+            return false;
+        }
+        true
     }
 
     fn display_name<'a>(&'a self, status: &'a Status) -> &'a str {
@@ -93,16 +114,19 @@ impl SoftphoneApp {
         }
     }
 
-    /// Points covered by system UI at each screen edge: left, top, right, bottom.
-    fn screen_insets(&self, pixels_per_point: f32) -> [f32; 4] {
+    /// The part of the window that system bars, display cutouts and the
+    /// keyboard leave free. Everything outside it is only background.
+    fn screen_area(&self, ui: &Ui) -> Rect {
+        let outer = ui.max_rect();
         #[cfg(target_os = "android")]
         {
-            crate::android_input::insets().map(|pixels| pixels / pixels_per_point.max(1.))
+            let [left, top, right, bottom] = crate::android_input::insets()
+                .map(|pixels| pixels / ui.ctx().pixels_per_point().max(1.));
+            Rect::from_min_max(outer.min + vec2(left, top), outer.max - vec2(right, bottom))
         }
         #[cfg(not(target_os = "android"))]
         {
-            let _ = pixels_per_point;
-            [0.; 4]
+            outer
         }
     }
 
@@ -116,6 +140,29 @@ impl SoftphoneApp {
         }
         if status.call.is_some() {
             self.nav.drawer = false;
+        }
+        let screen = self.screen_area(ui);
+        let m = Metrics::new(self.mobile, screen.height());
+        m.store(ui.ctx());
+        #[cfg(target_os = "android")]
+        if self.theme.is_none() {
+            // winit reports no system theme on Android, so follow it directly.
+            let dark = crate::android_input::system_dark();
+            ui.ctx().options_mut(|o| {
+                o.fallback_theme = if dark {
+                    egui::Theme::Dark
+                } else {
+                    egui::Theme::Light
+                }
+            });
+        }
+        #[cfg(target_os = "android")]
+        crate::android_input::set_system_bars(ui.visuals().dark_mode);
+        if self.mobile
+            && ui.input(|i| i.key_pressed(egui::Key::BrowserBack))
+            && self.go_back(status.call.is_some())
+        {
+            ui.ctx().request_repaint();
         }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if let Some(call) = &status.call {
@@ -142,11 +189,12 @@ impl SoftphoneApp {
 
         let c = Colors::of(ui);
         let outer = ui.max_rect();
-        let bounds = if cfg!(target_os = "android") {
-            // Use the whole screen, keeping controls clear of system bars.
+        let bounds = if self.mobile {
+            // Use the whole screen, keeping controls clear of system bars. Wide
+            // windows (tablets, folded-out screens) centre a readable column.
             ui.painter().rect_filled(outer, 0, c.bg);
-            let [left, top, right, bottom] = self.screen_insets(ui.ctx().pixels_per_point());
-            Rect::from_min_max(outer.min + vec2(left, top), outer.max - vec2(right, bottom))
+            let width = screen.width().min(m.max_width);
+            Rect::from_center_size(screen.center(), vec2(width, screen.height()))
         } else {
             let bounds = Rect::from_center_size(outer.center(), outer.size().min(PHONE_SIZE));
             ui.painter().rect_filled(outer, 0, c.line);
@@ -159,13 +207,15 @@ impl SoftphoneApp {
             );
             bounds
         };
-        let mut shell = region(ui, "phone", bounds.shrink(2.));
+        // The desktop phone has a 2 px bezel; Android uses every pixel it has.
+        let edge = if self.mobile { 0. } else { 2. };
+        let mut shell = region(ui, "phone", bounds.shrink(edge));
         let progress = shell.ctx().animate_bool_with_time(
             shell.scope_id().with("side menu"),
             self.nav.drawer,
             0.18,
         );
-        let mut content = region(&mut shell, "content", bounds.shrink(2.));
+        let mut content = region(&mut shell, "content", bounds.shrink(edge));
         if progress > 0. || self.nav.drawer {
             content.disable();
         }
@@ -174,25 +224,37 @@ impl SoftphoneApp {
         let tabs = main
             && !calling
             && matches!(self.nav.page, Page::History | Page::Contacts | Page::Keypad);
-        let body = inset(content.max_rect(), 15.);
+        let body = inset(content.max_rect(), m.margin);
+        let bar_top = if self.mobile { 0. } else { 5. };
         let mut top = region(
             &mut content,
             "bar",
             Rect::from_min_max(
-                body.min + vec2(0., 5.),
-                pos2(body.right(), body.top() + 45.),
+                body.min + vec2(0., bar_top),
+                pos2(body.right(), body.top() + bar_top + m.bar),
             ),
         );
         self.bar(&mut top, main, calling);
         let mut area = Rect::from_min_max(
-            pos2(body.left(), body.top() + 53.),
-            pos2(body.right(), body.bottom() - 9.),
+            pos2(
+                body.left(),
+                body.top() + bar_top + m.bar + if self.mobile { 4. } else { 8. },
+            ),
+            pos2(
+                body.right(),
+                body.bottom() - if self.mobile { 8. } else { 9. },
+            ),
         );
         if tabs {
             let nav = Rect::from_min_max(
-                pos2(bounds.left() + 2., bounds.bottom() - 60.),
-                bounds.max - vec2(2., 2.),
+                pos2(bounds.left() + edge, bounds.bottom() - m.tab_bar),
+                bounds.max - vec2(edge, edge),
             );
+            if self.mobile {
+                // The bar continues behind the gesture area below it.
+                let behind = Rect::from_min_max(pos2(outer.left(), nav.top()), outer.max);
+                ui.painter().rect_filled(behind, 0, c.surface);
+            }
             self.tabs(&mut content, nav);
             area.max.y = nav.top() - 6.;
         }
@@ -200,7 +262,7 @@ impl SoftphoneApp {
         // Call controls stay above scrolling messages and the tone pad.
         if let Some(call) = &status.call {
             heading(&mut body_ui, call.phase.label());
-            body_ui.add(Label::new(RichText::new(&call.peer).size(18.)).truncate());
+            body_ui.add(Label::new(RichText::new(&call.peer).size(m.sp(18.))).truncate());
             if let Some((_, start)) = &self.connected {
                 caption(&mut body_ui, &duration(start.elapsed().as_secs()));
             }
@@ -220,7 +282,7 @@ impl SoftphoneApp {
                         } else {
                             ("Offline", c.muted)
                         };
-                        ui.label(RichText::new(label).size(11.).color(color));
+                        ui.label(RichText::new(label).size(m.sp(11.)).color(color));
                         let (r, _) = ui.allocate_exact_size(vec2(6., 6.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 2.5, color);
                     });
@@ -233,7 +295,10 @@ impl SoftphoneApp {
                     egui::TextEdit::singleline(&mut self.nav.query)
                         .hint_text("Search names or numbers")
                         .desired_width(f32::INFINITY)
-                        .margin(egui::Margin::symmetric(8, 7)),
+                        .margin(egui::Margin::symmetric(
+                            if self.mobile { 14 } else { 8 },
+                            if self.mobile { 13 } else { 7 },
+                        )),
                 );
                 #[cfg(target_os = "android")]
                 crate::android_input::sync(&edit, &mut self.nav.query, false);
@@ -274,12 +339,13 @@ impl SoftphoneApp {
                 }
             });
         if progress > 0. && main && !calling {
-            self.drawer(&mut shell, status, progress);
+            self.drawer(&mut shell, status, progress, outer);
         }
     }
 
     fn messages(&self, ui: &mut Ui, status: &Status) {
         let c = Colors::of(ui);
+        let m = Metrics::of(ui);
         for (message, color) in [
             (
                 self.closing.then_some("Ending calls and disconnecting…"),
@@ -296,7 +362,7 @@ impl SoftphoneApp {
             (status.recording_error.as_deref(), c.danger),
         ] {
             if let Some(text) = message {
-                ui.label(RichText::new(text).size(13.).color(color));
+                ui.label(RichText::new(text).size(m.sp(13.)).color(color));
             }
         }
     }
@@ -304,7 +370,7 @@ impl SoftphoneApp {
     fn bar(&mut self, ui: &mut Ui, main: bool, calling: bool) {
         let rect = ui.max_rect();
         brand(ui, rect.center());
-        ui.horizontal(|ui| {
+        ui.horizontal_centered(|ui| {
             if main && !calling {
                 if matches!(
                     self.nav.page,
@@ -331,7 +397,7 @@ impl SoftphoneApp {
                     )
                     .clicked()
                     {
-                        self.set_theme(ui, !dark);
+                        self.set_theme(ui, Some(!dark));
                     }
                 } else if !calling
                     && matches!(self.nav.page, Page::History | Page::Contacts)
@@ -359,7 +425,9 @@ impl SoftphoneApp {
 
     fn tabs(&mut self, ui: &mut Ui, rect: Rect) {
         let c = Colors::of(ui);
-        ui.painter().rect_filled(rect, 12, c.surface);
+        let m = Metrics::of(ui);
+        ui.painter()
+            .rect_filled(rect, if m.mobile { 0 } else { 12 }, c.surface);
         ui.painter()
             .hline(rect.x_range(), rect.top(), Stroke::new(1., c.line));
         for (i, (page, glyph)) in [
@@ -377,26 +445,29 @@ impl SoftphoneApp {
             );
             let response = ui.interact(r, ui.scope_id().with(page), Sense::click());
             let active = self.nav.page == page;
-            let center = pos2(r.center().x, r.top() + 17.);
+            let center = pos2(r.center().x, rect.top() + m.tab_icon_y);
             let color = if active { c.accent } else { c.muted };
             if active || response.has_focus() || response.hovered() {
-                ui.painter().rect_filled(
-                    Rect::from_center_size(center, vec2(44., 25.)),
-                    12,
-                    c.tint,
-                );
+                ui.painter()
+                    .rect_filled(Rect::from_center_size(center, m.tab_pill), 12, c.tint);
             }
-            icon(ui.painter(), center, 18., glyph, color);
+            icon(
+                ui.painter(),
+                center,
+                if m.mobile { 24. } else { 18. },
+                glyph,
+                color,
+            );
             let label = if page == Page::History {
                 "History"
             } else {
                 page.title()
             };
             ui.painter().text(
-                pos2(center.x, r.top() + 39.),
+                pos2(center.x, rect.top() + m.tab_label_y),
                 Align2::CENTER_CENTER,
                 label,
-                FontId::proportional(12.),
+                m.font(12.),
                 color,
             );
             response.widget_info(|| {
@@ -408,12 +479,28 @@ impl SoftphoneApp {
         }
     }
 
-    fn drawer(&mut self, ui: &mut Ui, status: &Status, progress: f32) {
+    /// `scrim` is the area the menu darkens. On Android that is the whole
+    /// window, so the status and navigation bars are covered as well.
+    fn drawer(&mut self, ui: &mut Ui, status: &Status, progress: f32, scrim: Rect) {
         let c = Colors::of(ui);
-        let r = ui.max_rect();
-        ui.painter()
-            .rect_filled(r, 12, Color32::from_black_alpha((85. * progress) as u8));
-        let w = (r.width() * 0.82).min(252.);
+        let m = Metrics::of(ui);
+        let bounds = ui.max_rect();
+        let r = if m.mobile { scrim } else { bounds };
+        if m.mobile {
+            // The menu reaches the window edge, beyond a centred column.
+            ui.set_clip_rect(scrim);
+        }
+        let painter = ui.painter().with_clip_rect(r);
+        painter.rect_filled(
+            r,
+            if m.mobile { 0 } else { 12 },
+            Color32::from_black_alpha(((if m.mobile { 120. } else { 85. }) * progress) as u8),
+        );
+        let w = if m.mobile {
+            (r.width() - 56.).clamp(0., 320.)
+        } else {
+            (r.width() * 0.82).min(252.)
+        };
         let panel = Rect::from_min_size(r.min - vec2(w * (1. - progress), 0.), vec2(w, r.height()));
         let outside = Rect::from_min_max(pos2(panel.right(), r.top()), r.max);
         if ui
@@ -426,8 +513,11 @@ impl SoftphoneApp {
         {
             self.nav.drawer = false;
         }
-        ui.painter().rect_filled(panel, 12, c.surface);
-        let mut menu = region(ui, "drawer", panel.shrink2(vec2(16., 12.)));
+        painter.rect_filled(panel, if m.mobile { 0 } else { 12 }, c.surface);
+        let mut menu_area = panel.shrink2(vec2(16., 12.));
+        // Keep the content below the status bar.
+        menu_area.min.y = menu_area.min.y.max(bounds.top() + 12.);
+        let mut menu = region(ui, "drawer", menu_area);
         menu.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, Icon::Close, "Close menu").clicked() {
@@ -446,7 +536,7 @@ impl SoftphoneApp {
         menu.add(
             Label::new(
                 RichText::new(self.display_name(status))
-                    .size(21.)
+                    .size(m.sp(21.))
                     .family(semibold()),
             )
             .truncate(),
@@ -459,23 +549,26 @@ impl SoftphoneApp {
             (Page::Profile, Icon::User),
             (Page::Settings, Icon::Settings),
         ] {
-            let (r, res) =
-                menu.allocate_exact_size(vec2(menu.available_width(), 44.), Sense::click());
+            let (r, res) = menu.allocate_exact_size(
+                vec2(menu.available_width(), if m.mobile { 56. } else { 44. }),
+                Sense::click(),
+            );
             if res.hovered() || res.has_focus() {
-                menu.painter().rect_filled(r, 10, c.tint);
+                menu.painter()
+                    .rect_filled(r, if m.mobile { 28 } else { 10 }, c.tint);
             }
             icon(
                 menu.painter(),
-                pos2(r.left() + 13., r.center().y),
-                18.,
+                pos2(r.left() + if m.mobile { 20. } else { 13. }, r.center().y),
+                if m.mobile { 24. } else { 18. },
                 glyph,
                 c.accent,
             );
             menu.painter().text(
-                pos2(r.left() + 33., r.center().y),
+                pos2(r.left() + if m.mobile { 52. } else { 33. }, r.center().y),
                 Align2::LEFT_CENTER,
                 page.title(),
-                FontId::proportional(15.),
+                m.font(15.),
                 c.ink,
             );
             icon(
@@ -530,7 +623,11 @@ impl SoftphoneApp {
             submit = password.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.checkbox(
                 &mut self.account.remember_password,
-                "Remember in system keyring",
+                if cfg!(target_os = "android") {
+                    "Remember password on this device"
+                } else {
+                    "Remember in system keyring"
+                },
             );
         });
         ui.add_space(6.);
@@ -583,14 +680,14 @@ impl SoftphoneApp {
 
     fn chips(&mut self, ui: &mut Ui) {
         let c = Colors::of(ui);
+        let m = Metrics::of(ui);
         ui.add_space(3.);
         ScrollArea::horizontal()
             .id_salt("history filters")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.;
-                    ui.spacing_mut().button_padding = vec2(8., 5.);
+                    ui.spacing_mut().item_spacing.x = if m.mobile { 8. } else { 4. };
                     for filter in [
                         None,
                         Some(CallType::Missed),
@@ -599,16 +696,47 @@ impl SoftphoneApp {
                     ] {
                         let active = self.nav.filter == filter;
                         let text = filter.map_or("All", CallType::label);
-                        let chip = Button::new(RichText::new(text).size(12.).color(if active {
-                            c.on_primary
-                        } else {
-                            c.muted
-                        }))
-                        .fill(if active { c.primary } else { c.surface })
-                        .stroke(Stroke::new(1., if active { c.primary } else { c.line }))
-                        .min_size(vec2(35., 30.))
-                        .corner_radius(15);
-                        if ui.add(chip).clicked() {
+                        // The painted chip is smaller than its touch area.
+                        let ink = if active { c.on_primary } else { c.muted };
+                        let galley = ui
+                            .painter()
+                            .layout_no_wrap(text.to_owned(), m.font(12.), ink);
+                        let pad = if m.mobile { 16. } else { 8. };
+                        let width =
+                            (galley.size().x + 2. * pad).max(if m.mobile { 56. } else { 35. });
+                        let (slot, response) =
+                            ui.allocate_exact_size(vec2(width, m.chip_slot), Sense::click());
+                        let pill = Rect::from_center_size(slot.center(), vec2(width, m.chip));
+                        ui.painter().rect_filled(
+                            pill,
+                            (m.chip / 2.) as u8,
+                            if active { c.primary } else { c.surface },
+                        );
+                        ui.painter().rect_stroke(
+                            pill,
+                            (m.chip / 2.) as u8,
+                            Stroke::new(1., if active { c.primary } else { c.line }),
+                            egui::StrokeKind::Inside,
+                        );
+                        if response.has_focus() {
+                            ui.painter().rect_stroke(
+                                pill.expand(2.),
+                                (m.chip / 2.) as u8 + 2,
+                                Stroke::new(1.5, c.accent),
+                                egui::StrokeKind::Outside,
+                            );
+                        }
+                        ui.painter()
+                            .galley(pill.center() - galley.size() / 2., galley, ink);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                true,
+                                active,
+                                format!("Show {text} calls"),
+                            )
+                        });
+                        if response.clicked() {
                             self.nav.filter = filter;
                         }
                     }
@@ -653,6 +781,7 @@ impl SoftphoneApp {
 
     fn recording_controls(&mut self, ui: &mut Ui, filename: &str, in_call: bool) {
         let c = Colors::of(ui);
+        let m = Metrics::of(ui);
         let (state, progress, played, length) = match &self.playback {
             Some((playing, player)) if playing == filename => (
                 Some(player.state()),
@@ -671,10 +800,14 @@ impl SoftphoneApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (bar, response) = ui.allocate_exact_size(
-                        vec2(ui.available_width() - 82., 24.),
+                        vec2(
+                            (ui.available_width() - if m.mobile { 104. } else { 82. }).max(48.),
+                            if m.mobile { m.touch } else { 24. },
+                        ),
                         Sense::click_and_drag(),
                     );
-                    let track = Rect::from_center_size(bar.center(), vec2(bar.width(), 4.));
+                    let thick = if m.mobile { 6. } else { 4. };
+                    let track = Rect::from_center_size(bar.center(), vec2(bar.width(), thick));
                     ui.painter().rect_filled(track, 2, c.line);
                     let filled = Rect::from_min_max(
                         track.min,
@@ -684,7 +817,7 @@ impl SoftphoneApp {
                     if state.is_some() {
                         ui.painter().circle_filled(
                             pos2(filled.right(), bar.center().y),
-                            6.,
+                            if m.mobile { 9. } else { 6. },
                             c.primary,
                         );
                     }
@@ -707,11 +840,11 @@ impl SoftphoneApp {
                         Some(PlayerState::Loading) => "Loading…".to_owned(),
                         Some(_) => format!("{} / {}", duration(played), duration(length)),
                     };
-                    ui.label(RichText::new(text).size(11.).color(c.muted));
+                    ui.label(RichText::new(text).size(m.sp(11.)).color(c.muted));
                 });
                 if self.nav.confirm_delete {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Delete this recording?").size(13.));
+                        ui.label(RichText::new("Delete this recording?").size(m.sp(13.)));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let enabled = self.can_dispatch(false);
                             if ui
@@ -758,7 +891,7 @@ impl SoftphoneApp {
                     if in_call {
                         ui.label(
                             RichText::new("Playback is off during calls")
-                                .size(11.)
+                                .size(m.sp(11.))
                                 .color(c.muted),
                         );
                     }
@@ -780,6 +913,7 @@ impl SoftphoneApp {
 
     pub(super) fn history(&mut self, ui: &mut Ui, status: &Status) {
         let c = Colors::of(ui);
+        let m = Metrics::of(ui);
         let query = self.nav.query.trim().to_lowercase();
         let today = Local::now().date_naive();
         let mut last_day = None;
@@ -817,7 +951,7 @@ impl SoftphoneApp {
                 ui.add_space(3.);
                 ui.label(
                     RichText::new(group)
-                        .size(13.)
+                        .size(m.sp(13.))
                         .family(semibold())
                         .color(c.muted),
                 );
@@ -841,7 +975,7 @@ impl SoftphoneApp {
                 Some((glyph, color)),
                 &time,
                 !target.is_empty(),
-                if recording.is_some() { 40. } else { 0. },
+                if recording.is_some() { m.tool + 6. } else { 0. },
             );
             if row.clicked() && !target.is_empty() {
                 destination = Some(target.to_owned());
@@ -849,8 +983,8 @@ impl SoftphoneApp {
             if let Some(filename) = recording {
                 let open = self.nav.recording.as_deref() == Some(filename);
                 let button = Rect::from_center_size(
-                    pos2(row.rect.right() - 25., row.rect.center().y),
-                    vec2(34., 34.),
+                    pos2(row.rect.right() - m.tool / 2. - 8., row.rect.center().y),
+                    vec2(m.tool, m.tool),
                 );
                 let toggle = ui
                     .scope_builder(UiBuilder::new().max_rect(button), |ui| {
@@ -905,33 +1039,76 @@ impl SoftphoneApp {
     }
 
     fn keypad(&mut self, ui: &mut Ui, status: &Status) {
-        let c = Colors::of(ui);
+        let m = Metrics::of(ui);
         let call = status.call.as_ref();
+        // A phone held sideways has room for the keys beside the number and
+        // Call button, but not below them.
+        if m.mobile
+            && call.is_none()
+            && ui.available_width() >= 560.
+            && ui.available_height() < 420.
+        {
+            let keys = (ui.available_width() * 0.5).min(360.);
+            let height = ui.available_height();
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui(vec2(keys, height), |ui| self.key_grid(ui, status, m.key));
+                ui.add_space(8.);
+                ui.vertical(|ui| {
+                    let enter = self.number_entry(ui);
+                    self.call_actions(ui, status, enter);
+                });
+            });
+            return;
+        }
         let mut enter = false;
         if call.is_none() {
-            caption(ui, "Enter a number or SIP address.");
-            ui.add_space(10.);
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.target)
-                    .hint_text("Number or SIP address")
-                    .align(Align2::CENTER_CENTER)
-                    .font(FontId::proportional(21.))
-                    .desired_width(f32::INFINITY)
-                    .frame(
-                        Frame::new()
-                            .inner_margin(egui::Margin::symmetric(8, 10))
-                            .fill(c.surface)
-                            .corner_radius(12)
-                            .stroke(Stroke::new(1., c.line)),
-                    ),
-            );
-            #[cfg(target_os = "android")]
-            crate::android_input::sync(&response, &mut self.target, false);
-            enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.);
+            enter = self.number_entry(ui);
         }
-        let available = self.can_dispatch(false);
-        ui.add_enabled_ui(available, |ui| {
+        // Tall phones spread the keys over the free height, up to a limit.
+        let key = if m.mobile {
+            ((ui.available_height() - 140.) / 4. - ui.spacing().item_spacing.y).clamp(m.key, 80.)
+        } else {
+            m.key
+        };
+        self.key_grid(ui, status, key);
+        if call.is_none() {
+            self.call_actions(ui, status, enter);
+        }
+    }
+
+    /// The number field. Returns whether Enter was pressed in it.
+    fn number_entry(&mut self, ui: &mut Ui) -> bool {
+        let c = Colors::of(ui);
+        let m = Metrics::of(ui);
+        caption(ui, "Enter a number or SIP address.");
+        ui.add_space(10.);
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut self.target)
+                .hint_text("Number or SIP address")
+                .align(Align2::CENTER_CENTER)
+                .font(m.font(21.))
+                .desired_width(f32::INFINITY)
+                .frame(
+                    Frame::new()
+                        .inner_margin(egui::Margin::symmetric(8, if m.mobile { 14 } else { 10 }))
+                        .fill(c.surface)
+                        .corner_radius(12)
+                        .stroke(Stroke::new(1., c.line)),
+                ),
+        );
+        #[cfg(target_os = "android")]
+        crate::android_input::sync(&response, &mut self.target, false);
+        let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add_space(8.);
+        enter
+    }
+
+    /// The 12 keys. They type into the number, or send tones during a call.
+    fn key_grid(&mut self, ui: &mut Ui, status: &Status, key: f32) {
+        let c = Colors::of(ui);
+        let m = Metrics::of(ui);
+        let call = status.call.as_ref();
+        ui.add_enabled_ui(self.can_dispatch(false), |ui| {
             for row in [
                 [("1", ""), ("2", "ABC"), ("3", "DEF")],
                 [("4", "GHI"), ("5", "JKL"), ("6", "MNO")],
@@ -939,34 +1116,37 @@ impl SoftphoneApp {
                 [("*", ""), ("0", ""), ("#", "")],
             ] {
                 ui.horizontal(|ui| {
-                    let w =
-                        ((ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.).floor();
+                    let w = ((ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.)
+                        .floor()
+                        .max(0.);
                     for (digit, letters) in row {
-                        let (r, res) = ui.allocate_exact_size(vec2(w, 48.), Sense::click());
+                        let (r, res) = ui.allocate_exact_size(vec2(w, key), Sense::click());
                         let p = ui.painter();
+                        let radius = if m.mobile { 20 } else { 13 };
+                        let lift = (key - 48.) / 8.;
                         p.rect_filled(
                             r,
-                            13,
+                            radius,
                             if res.hovered() || res.has_focus() {
                                 c.tint
                             } else {
                                 c.surface
                             },
                         );
-                        p.rect_stroke(r, 13, Stroke::new(1., c.line), egui::StrokeKind::Inside);
+                        p.rect_stroke(r, radius, Stroke::new(1., c.line), egui::StrokeKind::Inside);
                         p.text(
-                            r.center() - vec2(0., if letters.is_empty() { 0. } else { 5. }),
+                            r.center() - vec2(0., if letters.is_empty() { 0. } else { 5. + lift }),
                             Align2::CENTER_CENTER,
                             digit,
-                            FontId::proportional(22.),
+                            m.font(22.),
                             c.ink,
                         );
                         if !letters.is_empty() {
                             p.text(
-                                r.center() + vec2(0., 12.),
+                                r.center() + vec2(0., 12. + 2. * lift),
                                 Align2::CENTER_CENTER,
                                 letters,
-                                FontId::proportional(9.),
+                                m.font(9.),
                                 c.muted,
                             );
                         }
@@ -990,31 +1170,33 @@ impl SoftphoneApp {
                 });
             }
         });
-        if call.is_none() {
-            ui.add_space(8.);
-            let can = available
-                && !self.target.trim().is_empty()
-                && status.registration == Registration::Registered;
-            if (primary(ui, "Call", can) || enter) && can {
-                self.dispatch(
-                    ui.ctx(),
-                    Action::Dial {
-                        target: self.target.clone(),
-                    },
-                );
-            }
-            ui.vertical_centered(|ui| {
-                if ui
-                    .add_enabled(
-                        !self.target.is_empty(),
-                        Button::new("Clear number").frame(false),
-                    )
-                    .clicked()
-                {
-                    self.target.clear();
-                }
-            });
+    }
+
+    /// The Call button and Clear number, shown when no call is active.
+    fn call_actions(&mut self, ui: &mut Ui, status: &Status, enter: bool) {
+        ui.add_space(8.);
+        let can = self.can_dispatch(false)
+            && !self.target.trim().is_empty()
+            && status.registration == Registration::Registered;
+        if (primary(ui, "Call", can) || enter) && can {
+            self.dispatch(
+                ui.ctx(),
+                Action::Dial {
+                    target: self.target.clone(),
+                },
+            );
         }
+        ui.vertical_centered(|ui| {
+            if ui
+                .add_enabled(
+                    !self.target.is_empty(),
+                    Button::new("Clear number").frame(false),
+                )
+                .clicked()
+            {
+                self.target.clear();
+            }
+        });
     }
 
     fn contacts(&mut self, ui: &mut Ui) {
@@ -1093,6 +1275,7 @@ impl SoftphoneApp {
 
     fn profile(&mut self, ui: &mut Ui, status: &Status) {
         let c = Colors::of(ui);
+        let m = Metrics::of(ui);
         Frame::new()
             .fill(c.surface)
             .stroke(Stroke::new(1., c.line))
@@ -1106,7 +1289,7 @@ impl SoftphoneApp {
                     ui.add(
                         Label::new(
                             RichText::new(self.display_name(status))
-                                .size(19.)
+                                .size(m.sp(19.))
                                 .family(semibold()),
                         )
                         .truncate(),
@@ -1125,7 +1308,11 @@ impl SoftphoneApp {
                 });
             });
         ui.add_space(7.);
-        ui.label(RichText::new("Profile info").size(17.).family(semibold()));
+        ui.label(
+            RichText::new("Profile info")
+                .size(m.sp(17.))
+                .family(semibold()),
+        );
         field(
             ui,
             "Display name",
@@ -1167,11 +1354,19 @@ impl SoftphoneApp {
     }
 
     fn settings(&mut self, ui: &mut Ui, status: &Status) {
-        ui.label(RichText::new("Appearance").size(17.).family(semibold()));
-        let dark = ui.visuals().dark_mode;
+        let m = Metrics::of(ui);
+        ui.label(
+            RichText::new("Appearance")
+                .size(m.sp(17.))
+                .family(semibold()),
+        );
         ui.horizontal(|ui| {
-            for (label, value) in [("Light", false), ("Dark", true)] {
-                if ui.selectable_label(dark == value, label).clicked() {
+            for (label, value) in [
+                ("System", None),
+                ("Light", Some(false)),
+                ("Dark", Some(true)),
+            ] {
+                if ui.selectable_label(self.theme == value, label).clicked() {
                     self.set_theme(ui, value);
                 }
             }
@@ -1179,7 +1374,11 @@ impl SoftphoneApp {
         ui.add_space(10.);
         ui.separator();
         ui.add_space(6.);
-        ui.label(RichText::new("Audio devices").size(17.).family(semibold()));
+        ui.label(
+            RichText::new("Audio devices")
+                .size(m.sp(17.))
+                .family(semibold()),
+        );
         self.audio_devices(ui, status);
         ui.add_space(12.);
         ui.separator();
@@ -1187,8 +1386,12 @@ impl SoftphoneApp {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 56.).max(0.));
-                ui.label(RichText::new("Record calls").size(15.).family(semibold()));
+                ui.set_max_width((ui.available_width() - if m.mobile { 72. } else { 56. }).max(0.));
+                ui.label(
+                    RichText::new("Record calls")
+                        .size(m.sp(15.))
+                        .family(semibold()),
+                );
                 caption(
                     ui,
                     if status.call.is_some() {
@@ -1229,6 +1432,7 @@ fn matches_query(query: &str, name: &str, target: &str) -> bool {
 
 fn empty_state(ui: &mut Ui, glyph: Icon, title: &str, detail: &str) {
     let c = Colors::of(ui);
+    let m = Metrics::of(ui);
     ui.add_space(18.);
     Frame::new()
         .fill(c.surface)
@@ -1239,13 +1443,14 @@ fn empty_state(ui: &mut Ui, glyph: Icon, title: &str, detail: &str) {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
                 ui.add_space(6.);
-                let (r, _) = ui.allocate_exact_size(vec2(60., 60.), Sense::hover());
+                let f = if m.mobile { 1.2 } else { 1. };
+                let (r, _) = ui.allocate_exact_size(vec2(60., 60.) * f, Sense::hover());
                 ui.painter()
-                    .circle_stroke(r.center(), 28., Stroke::new(1., c.line));
-                ui.painter().circle_filled(r.center(), 22., c.tint);
-                icon(ui.painter(), r.center(), 23., glyph, c.accent);
+                    .circle_stroke(r.center(), 28. * f, Stroke::new(1., c.line));
+                ui.painter().circle_filled(r.center(), 22. * f, c.tint);
+                icon(ui.painter(), r.center(), 23. * f, glyph, c.accent);
                 ui.add_space(3.);
-                ui.label(RichText::new(title).size(19.).family(semibold()));
+                ui.label(RichText::new(title).size(m.sp(19.)).family(semibold()));
                 caption(ui, detail);
                 ui.add_space(6.);
             });
@@ -1263,17 +1468,19 @@ fn person_row(
     reserved: f32,
 ) -> egui::Response {
     let c = Colors::of(ui);
+    let m = Metrics::of(ui);
     let (r, res) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 55.),
+        vec2(ui.available_width(), m.row),
         if enabled {
             Sense::click()
         } else {
             Sense::hover()
         },
     );
+    let radius = if m.mobile { 16 } else { 12 };
     ui.painter().rect_filled(
         r,
-        12,
+        radius,
         if res.hovered() && enabled || res.has_focus() {
             c.tint
         } else {
@@ -1281,57 +1488,68 @@ fn person_row(
         },
     );
     ui.painter()
-        .rect_stroke(r, 12, Stroke::new(1., c.line), egui::StrokeKind::Inside);
+        .rect_stroke(r, radius, Stroke::new(1., c.line), egui::StrokeKind::Inside);
+    let side = if m.mobile { 16. } else { 9. };
     avatar(
         ui.painter(),
-        pos2(r.left() + 25., r.center().y),
-        16.,
+        pos2(r.left() + side + m.avatar, r.center().y),
+        m.avatar,
         name,
         c,
     );
-    let x = r.left() + 49.;
-    let title_right = r.right() - reserved - if time.is_empty() { 20. } else { 44. };
+    let x = r.left() + side + 2. * m.avatar + 8.;
+    // Two lines of text, centred as a block in the row.
+    let (name_h, detail_h) = (m.sp(15.) + 5., m.sp(12.) + 4.);
+    let top = r.center().y - (name_h + detail_h) / 2.;
+    let title_right = r.right() - reserved - if time.is_empty() { 20. } else { 44. * m.text };
     let mut title = region(
         ui,
         "row name",
-        Rect::from_min_max(pos2(x, r.top() + 7.), pos2(title_right, r.top() + 27.)),
+        Rect::from_min_max(pos2(x, top), pos2(title_right, top + name_h)),
     );
     title.add(
-        Label::new(RichText::new(name).size(15.).family(semibold()))
+        Label::new(RichText::new(name).size(m.sp(15.)).family(semibold()))
             .truncate()
             .selectable(false),
     );
+    let glyph_room = if glyph.is_some() { 15. * m.text } else { 0. };
     let mut metadata = region(
         ui,
         "row detail",
         Rect::from_min_max(
-            pos2(x + if glyph.is_some() { 15. } else { 0. }, r.top() + 29.),
-            pos2(r.right() - reserved - 10., r.bottom() - 3.),
+            pos2(x + glyph_room, top + name_h),
+            pos2(r.right() - reserved - 10., top + name_h + detail_h),
         ),
     );
     let color = glyph.map_or(c.muted, |(_, color)| color);
     metadata.add(
-        Label::new(RichText::new(detail).size(12.).color(color))
+        Label::new(RichText::new(detail).size(m.sp(12.)).color(color))
             .truncate()
             .selectable(false),
     );
     if let Some((glyph, color)) = glyph {
-        icon(ui.painter(), pos2(x + 6., r.top() + 36.), 13., glyph, color);
+        icon(
+            ui.painter(),
+            pos2(x + 6. * m.text, top + name_h + detail_h / 2.),
+            13. * m.text,
+            glyph,
+            color,
+        );
     }
     if time.is_empty() {
         icon(
             ui.painter(),
-            pos2(r.right() - 12., r.center().y),
-            12.,
+            pos2(r.right() - side - 3., r.center().y),
+            if m.mobile { 18. } else { 12. },
             Icon::Next,
             c.muted,
         );
     } else {
         ui.painter().text(
-            pos2(r.right() - reserved - 9., r.top() + 16.),
+            pos2(r.right() - reserved - 9., top + name_h / 2.),
             Align2::RIGHT_CENTER,
             time,
-            FontId::proportional(11.),
+            m.font(11.),
             c.muted,
         );
     }

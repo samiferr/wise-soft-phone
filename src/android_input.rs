@@ -121,3 +121,39 @@ pub fn sync(response: &Response, value: &mut String, password: bool) {
         }
     });
 }
+
+/// Whether Android is in night mode. winit does not report the system theme on
+/// Android, so it is read from the activity configuration.
+pub fn system_dark() -> bool {
+    use android_activity::ndk::configuration::UiModeNight;
+    EDITOR.with_borrow(|editor| {
+        editor
+            .as_ref()
+            .is_some_and(|(app, _)| matches!(app.config().ui_mode_night(), UiModeNight::Yes))
+    })
+}
+
+/// Tells the activity which icon colour the status and navigation bars need:
+/// light icons on a dark screen, dark icons on a light screen. Only calls into
+/// Java when the appearance changes.
+pub fn set_system_bars(dark: bool) {
+    use jni::{JavaVM, objects::JObject};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LAST: AtomicU8 = AtomicU8::new(2);
+    if LAST.swap(dark as u8, Ordering::Relaxed) == dark as u8 {
+        return;
+    }
+    let context = ndk_context::android_context();
+    // android-activity owns this VM and global Application reference for the process lifetime.
+    let Ok(vm) = (unsafe { JavaVM::from_raw(context.vm().cast()) }) else {
+        return;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return;
+    };
+    let application = unsafe { JObject::from_raw(context.context().cast()) };
+    let result = env.call_method(&application, "setSystemBars", "(Z)V", &[dark.into()]);
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+}

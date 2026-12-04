@@ -21,6 +21,25 @@ import android.util.Base64;
 public final class WiseApplication extends Application {
     private static final String KEY_ALIAS = "wise.softphone.sip";
 
+    private volatile WiseActivity activity;
+    private volatile Boolean dark;
+
+    void attach(WiseActivity current) {
+        activity = current;
+        if (dark != null) { setSystemBars(dark); }
+    }
+
+    void detach(WiseActivity old) {
+        if (activity == old) { activity = null; }
+    }
+
+    // Called by the Rust UI whenever the app's light or dark appearance changes.
+    public void setSystemBars(boolean isDark) {
+        dark = isDark;
+        final WiseActivity current = activity;
+        if (current != null) { current.runOnUiThread(() -> current.applySystemBars(isDark)); }
+    }
+
     public void shareRecording(String path) {
         Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".recordings", new File(path));
         Intent share = new Intent(Intent.ACTION_SEND)

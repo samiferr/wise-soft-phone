@@ -4,6 +4,143 @@ use eframe::egui::{
 };
 
 pub const PHONE_SIZE: Vec2 = vec2(78.0 * 96.0 / 25.4, 163.4 * 96.0 / 25.4);
+
+/// Size of the window used to preview the Android layout on a desktop
+/// (a typical 411 x 891 dp phone). See `SOFTPHONE_ANDROID_LAYOUT`.
+pub const PREVIEW_SIZE: Vec2 = vec2(411., 891.);
+
+/// Whether the Android layout is used: always on Android, and on a desktop when
+/// `SOFTPHONE_ANDROID_LAYOUT` is set, so the layout can be checked without a phone.
+pub fn android_layout() -> bool {
+    cfg!(target_os = "android") || std::env::var_os("SOFTPHONE_ANDROID_LAYOUT").is_some()
+}
+
+/// Sizes that differ between the desktop phone emulation and a real Android
+/// screen. Android follows Material guidance: 48 dp touch targets, 16 dp
+/// screen margins, a 56 dp top bar, an 80 dp bottom navigation bar, 72 dp
+/// two-line list rows, and text of at least 12 sp. One egui point is one dp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    pub mobile: bool,
+    /// Multiplier for every font size.
+    pub text: f32,
+    /// Smallest interactive control, in both directions.
+    pub touch: f32,
+    /// Space between the screen edge and the content.
+    pub margin: f32,
+    /// Height of the top app bar.
+    pub bar: f32,
+    /// Height of the bottom navigation bar.
+    pub tab_bar: f32,
+    /// Vertical position of the tab icon and label inside the navigation bar.
+    pub tab_icon_y: f32,
+    pub tab_label_y: f32,
+    pub tab_pill: Vec2,
+    /// Height of a list row.
+    pub row: f32,
+    pub avatar: f32,
+    /// Keypad key height.
+    pub key: f32,
+    /// Full-width action button height.
+    pub button: f32,
+    /// Height reserved for one filter chip and its painted height.
+    pub chip_slot: f32,
+    pub chip: f32,
+    /// Inline icon button size.
+    pub tool: f32,
+    pub heading: f32,
+    /// Vertical padding inside a text field.
+    pub field_pad: i8,
+    /// Widest content column; wider windows centre the column.
+    pub max_width: f32,
+    pub item_gap: f32,
+}
+
+impl Metrics {
+    /// The desktop phone emulation. These are the original, fixed sizes.
+    pub const DESKTOP: Self = Self {
+        mobile: false,
+        text: 1.,
+        touch: 36.,
+        margin: 15.,
+        bar: 40.,
+        tab_bar: 60.,
+        tab_icon_y: 18.,
+        tab_label_y: 40.,
+        tab_pill: vec2(44., 25.),
+        row: 55.,
+        avatar: 16.,
+        key: 48.,
+        button: 42.,
+        chip_slot: 30.,
+        chip: 30.,
+        tool: 34.,
+        heading: 27.,
+        field_pad: 9,
+        max_width: f32::INFINITY,
+        item_gap: 6.,
+    };
+
+    /// A real Android screen. `height` is the usable height in dp: a phone held
+    /// sideways is short, so its bars shrink to leave room for the content.
+    pub fn android(height: f32) -> Self {
+        let short = height < 480.;
+        Self {
+            mobile: true,
+            text: 1.15,
+            touch: 48.,
+            margin: 16.,
+            bar: if short { 48. } else { 56. },
+            tab_bar: if short { 64. } else { 80. },
+            tab_icon_y: if short { 19. } else { 28. },
+            tab_label_y: if short { 46. } else { 56. },
+            tab_pill: if short {
+                vec2(56., 28.)
+            } else {
+                vec2(64., 32.)
+            },
+            row: 72.,
+            avatar: 20.,
+            key: if short { 52. } else { 64. },
+            button: 52.,
+            chip_slot: 48.,
+            chip: 36.,
+            tool: 48.,
+            heading: 26.,
+            field_pad: 14,
+            max_width: 600.,
+            item_gap: 8.,
+        }
+    }
+
+    pub fn new(mobile: bool, height: f32) -> Self {
+        if mobile {
+            Self::android(height)
+        } else {
+            Self::DESKTOP
+        }
+    }
+
+    /// Scales a font size. Android never goes below 12 sp.
+    pub fn sp(&self, size: f32) -> f32 {
+        let scaled = size * self.text;
+        if self.mobile { scaled.max(12.) } else { scaled }
+    }
+
+    pub fn font(&self, size: f32) -> FontId {
+        FontId::proportional(self.sp(size))
+    }
+
+    pub fn store(self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::NULL.with("layout metrics"), self));
+    }
+
+    pub fn of(ui: &Ui) -> Self {
+        ui.ctx()
+            .data(|data| data.get_temp(egui::Id::NULL.with("layout metrics")))
+            .unwrap_or(Self::DESKTOP)
+    }
+}
 const fn rgb(value: u32) -> Color32 {
     Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
 }
@@ -61,7 +198,7 @@ pub fn semibold() -> egui::FontFamily {
     egui::FontFamily::Name("Barlow Semibold".into())
 }
 
-pub fn configure(ctx: &egui::Context) {
+pub fn configure(ctx: &egui::Context, mobile: bool) {
     let mut fonts = egui::FontDefinitions::default();
     let base = egui::FontFamily::Proportional;
     let fallbacks = fonts.families[&base].clone();
@@ -88,8 +225,22 @@ pub fn configure(ctx: &egui::Context) {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let c = Colors::new(theme == egui::Theme::Dark);
         let mut style = (*ctx.style_of(theme)).clone();
-        style.spacing.item_spacing = vec2(6., 5.);
-        style.spacing.button_padding = vec2(9., 6.);
+        if mobile {
+            let m = Metrics::android(900.);
+            // Every standard widget (buttons, check boxes, drop-downs, headers)
+            // is at least one touch target tall.
+            style.spacing.item_spacing = vec2(m.item_gap, 8.);
+            style.spacing.button_padding = vec2(14., 10.);
+            style.spacing.interact_size = vec2(m.touch, m.touch);
+            style.spacing.icon_width = 24.;
+            style.spacing.icon_width_inner = 14.;
+            style.spacing.icon_spacing = 10.;
+            style.spacing.combo_height = 320.;
+            style.spacing.scroll.bar_width = 6.;
+        } else {
+            style.spacing.item_spacing = vec2(6., 5.);
+            style.spacing.button_padding = vec2(9., 6.);
+        }
         style.visuals.override_text_color = Some(c.ink);
         style.visuals.panel_fill = c.bg;
         style.visuals.window_fill = c.surface;
@@ -105,16 +256,26 @@ pub fn configure(ctx: &egui::Context) {
             widget.corner_radius = 10.into();
             widget.fg_stroke = Stroke::new(1.4, c.ink);
         }
+        if mobile {
+            // Buttons and drop-downs keep a visible outline against the light background.
+            style.visuals.widgets.inactive.bg_stroke = Stroke::new(1., c.line);
+        }
         style.visuals.widgets.inactive.weak_bg_fill = c.surface;
         style.visuals.widgets.hovered.weak_bg_fill = c.tint;
         style.visuals.widgets.active.weak_bg_fill = c.tint;
         style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., c.line);
+        let body = if mobile { 16. } else { 14. };
         style
             .text_styles
-            .insert(egui::TextStyle::Body, FontId::proportional(14.));
+            .insert(egui::TextStyle::Body, FontId::proportional(body));
         style
             .text_styles
-            .insert(egui::TextStyle::Button, FontId::proportional(14.));
+            .insert(egui::TextStyle::Button, FontId::proportional(body));
+        if mobile {
+            style
+                .text_styles
+                .insert(egui::TextStyle::Small, FontId::proportional(12.));
+        }
         ctx.set_style_of(theme, style);
     }
 }
@@ -316,18 +477,27 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, glyph: Icon, color: Color32) {
 
 pub fn icon_button(ui: &mut Ui, glyph: Icon, label: &str) -> Response {
     let c = Colors::of(ui);
-    let (r, res) = ui.allocate_exact_size(vec2(36., 36.), Sense::click());
+    let m = Metrics::of(ui);
+    let size = m.touch;
+    let (r, res) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     if res.hovered() || res.has_focus() {
-        ui.painter().rect_filled(r, 12, c.tint);
+        ui.painter()
+            .rect_filled(r, if m.mobile { 24 } else { 12 }, c.tint);
     }
-    icon(ui.painter(), r.center(), 18., glyph, c.ink);
+    icon(
+        ui.painter(),
+        r.center(),
+        if m.mobile { 24. } else { 18. },
+        glyph,
+        c.ink,
+    );
     res.widget_info(|| {
         egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), label)
     });
     res.on_hover_text(label)
 }
 
-/// A 34 px icon button for inline controls. `active` tints the button, and
+/// An inline icon button (34 px on desktop, 48 dp on Android). `active` tints the button, and
 /// `color` overrides the ink for destructive or recording actions.
 pub fn tool_button(
     ui: &mut Ui,
@@ -337,17 +507,25 @@ pub fn tool_button(
     color: Option<Color32>,
 ) -> Response {
     let c = Colors::of(ui);
+    let m = Metrics::of(ui);
     let enabled = ui.is_enabled();
-    let (r, res) = ui.allocate_exact_size(vec2(34., 34.), Sense::click());
+    let (r, res) = ui.allocate_exact_size(vec2(m.tool, m.tool), Sense::click());
     if active || (enabled && (res.hovered() || res.has_focus())) {
-        ui.painter().rect_filled(r, 11, c.tint);
+        ui.painter()
+            .rect_filled(r, if m.mobile { 24 } else { 11 }, c.tint);
     }
     let ink = if enabled {
         color.unwrap_or(c.ink)
     } else {
         c.muted.gamma_multiply(0.5)
     };
-    icon(ui.painter(), r.center(), 17., glyph, ink);
+    icon(
+        ui.painter(),
+        r.center(),
+        if m.mobile { 22. } else { 17. },
+        glyph,
+        ink,
+    );
     res.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label));
     res.on_hover_text(label)
 }
@@ -355,8 +533,15 @@ pub fn tool_button(
 /// A labelled on/off switch. Returns the response; `value` flips on click.
 pub fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
     let c = Colors::of(ui);
+    let m = Metrics::of(ui);
     let enabled = ui.is_enabled();
-    let (r, mut res) = ui.allocate_exact_size(vec2(46., 28.), Sense::click());
+    // The track is 24 px high on desktop and 32 dp on Android; the touch area is larger.
+    let (width, height, track_h) = if m.mobile {
+        (56., m.touch, 32.)
+    } else {
+        (46., 28., 24.)
+    };
+    let (r, mut res) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     if res.clicked() {
         *value = !*value;
         res.mark_changed();
@@ -368,12 +553,17 @@ pub fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
     } else {
         track.gamma_multiply(0.5)
     };
-    ui.painter().rect_filled(r.shrink2(vec2(0., 2.)), 12, track);
-    let knob = pos2(r.left() + 14. + on * (r.width() - 28.), r.center().y);
-    ui.painter().circle_filled(knob, 10., Color32::WHITE);
+    let body = Rect::from_center_size(r.center(), vec2(r.width(), track_h));
+    ui.painter().rect_filled(body, (track_h / 2.) as u8, track);
+    let radius = track_h / 2. - 2.;
+    let knob = pos2(
+        r.left() + 4. + radius + on * (r.width() - 8. - 2. * radius),
+        r.center().y,
+    );
+    ui.painter().circle_filled(knob, radius, Color32::WHITE);
     if res.has_focus() {
         ui.painter().rect_stroke(
-            r.expand(2.),
+            body.expand(2.),
             14,
             Stroke::new(1.5, c.primary),
             egui::StrokeKind::Outside,
@@ -388,6 +578,7 @@ pub fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
 
 pub fn brand(ui: &Ui, center: Pos2) {
     let c = Colors::of(ui);
+    let m = Metrics::of(ui);
     let tile = Rect::from_center_size(center - vec2(23., 0.), vec2(25., 25.));
     ui.painter().rect_filled(tile, 8, c.primary);
     icon(ui.painter(), tile.center(), 17., Icon::Wave, c.on_primary);
@@ -395,7 +586,7 @@ pub fn brand(ui: &Ui, center: Pos2) {
         center - vec2(6., 0.),
         Align2::LEFT_CENTER,
         "Wise",
-        FontId::new(20., semibold()),
+        FontId::new(m.sp(20.), semibold()),
         c.ink,
     );
 }
@@ -439,15 +630,18 @@ pub fn waveform(ui: &mut Ui) {
 }
 
 pub fn heading(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(27.).family(semibold()));
+    let size = Metrics::of(ui).heading;
+    ui.label(RichText::new(text).size(size).family(semibold()));
 }
 pub fn caption(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(13.).color(Colors::of(ui).muted));
+    let size = Metrics::of(ui).sp(13.);
+    ui.label(RichText::new(text).size(size).color(Colors::of(ui).muted));
 }
 
 pub fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, secret: bool) -> Response {
     let c = Colors::of(ui);
-    let label_response = ui.label(RichText::new(label).size(13.).family(semibold()));
+    let m = Metrics::of(ui);
+    let label_response = ui.label(RichText::new(label).size(m.sp(13.)).family(semibold()));
     let response = ui.add(
         egui::TextEdit::singleline(value)
             .password(secret)
@@ -455,7 +649,10 @@ pub fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, secret: b
             .desired_width(f32::INFINITY)
             .frame(
                 egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(10, 9))
+                    .inner_margin(egui::Margin::symmetric(
+                        if m.mobile { 14 } else { 10 },
+                        m.field_pad,
+                    ))
                     .corner_radius(9)
                     .fill(c.surface)
                     .stroke(Stroke::new(1., c.line)),
@@ -476,19 +673,20 @@ pub fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, secret: b
 
 pub fn primary(ui: &mut Ui, label: &str, enabled: bool) -> bool {
     let c = Colors::of(ui);
+    let m = Metrics::of(ui);
     ui.add_enabled(
         enabled,
         egui::Button::new((
             egui::Atom::grow(),
             RichText::new(label)
                 .family(semibold())
-                .size(15.)
+                .size(m.sp(15.))
                 .color(c.on_primary),
             egui::Atom::grow(),
         ))
         .fill(c.primary)
-        .corner_radius(12)
-        .min_size(vec2(ui.available_width(), 42.)),
+        .corner_radius(if m.mobile { 26 } else { 12 })
+        .min_size(vec2(ui.available_width(), m.button)),
     )
     .clicked()
 }

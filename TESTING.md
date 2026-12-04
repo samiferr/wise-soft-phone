@@ -9,7 +9,7 @@ cargo fmt --check
 
 Tests use local UDP sockets, so run them where local networking is permitted. SIP tests create local endpoints and a simulated provider. They do not call Twilio or the PSTN, use saved credentials, or open a microphone. Only these fixtures disable the phone actor's audio hardware startup.
 
-Latest recorded local result: **35 passed, 0 failed, 2 optional external-PBX/audio-device tests ignored**.
+Latest recorded local result: **66 passed, 0 failed, 2 optional external-PBX/audio-device tests ignored** (some actor/SIP tests are timing-sensitive and can fail occasionally on a loaded machine; rerun to confirm).
 
 ## Covered operations
 
@@ -27,6 +27,8 @@ Latest recorded local result: **35 passed, 0 failed, 2 optional external-PBX/aud
 | Audio selection | System defaults, named devices, disconnected input/output |
 | UI | Actual Hang up pointer click while another operation is pending, duplicate request suppression |
 | Diagnostics | Append across sessions and bounded rotation |
+| Android layout (`src/ui/mobile_tests.rs`) | The Android layout runs in an egui context at 411×891, 360×640, 800×1280 and 891×411 dp. At each size every screen (sign-in, history, keypad, contacts, add contact, profile, settings, recording controls, menu, incoming/connected/ending call) is checked: every control is at least 48 dp, text is at least 12 sp, and nothing is drawn past the window edge |
+| Android operations | Bottom tabs, history filters, calling back from history, keypad digits/clear/Call, tones during a call, Answer/Decline/Mute/Hang up, add/search/call a contact, profile save and log out, menu and Back button (never ends a call), System/Light/Dark appearance saved to disk, sign-in form, recording controls |
 
 Actor integration tests are in `src/call_operations_tests.rs`; provider packet checks are in `src/sip_routing_tests.rs`. Unit and loopback tests cover validation, privacy, and repeated call teardown.
 

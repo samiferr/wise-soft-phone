@@ -43,6 +43,16 @@ android/package-apk.sh
 
 The script builds and verifies `dist/wise-softphone-0.2.0-arm64-v8a.apk`. It creates the signing key and password in the private, Git-ignored `.android-signing/` directory on the first build. Back up that directory securely to sign subsequent updates with the same identity. Saved SIP passwords on Android use an Android Keystore key.
 
+### Android layout
+
+On a desktop the app is a fixed, phone-sized window. On Android it uses the whole screen and follows Material guidance: the app draws edge to edge and keeps content clear of the status bar, navigation bar, display cutout and keyboard; every control is at least 48 dp; text is at least 12 sp with 16 sp body text; screens use a 56 dp top bar, an 80 dp bottom navigation bar and 16 dp margins; and the call buttons span the width. Tablets and unfolded screens centre a 600 dp column. A phone held sideways uses shorter bars and puts the keypad beside the number and **Call** button. The **Back** button closes the menu or a sub-screen and never ends a call. **Menu → Settings → Appearance** offers **System**, **Light** and **Dark**; System follows the Android setting, and the status and navigation bar icons match.
+
+To check the Android layout on a desktop without a phone, run it with `SOFTPHONE_ANDROID_LAYOUT=1`. The window is then resizable and starts at 411 × 891 dp:
+
+```sh
+SOFTPHONE_ANDROID_LAYOUT=1 cargo run --locked
+```
+
 ## Connect to a PBX
 
 1. Enter the server hostname or IPv4 address, SIP username, and password. Append `:port` for a custom server port.
@@ -50,7 +60,7 @@ The script builds and verifies `dist/wise-softphone-0.2.0-arm64-v8a.apk`. It cre
 3. Choose **Sign In**. History opens when registration succeeds. Open **Keypad** to dial an extension or `sip:1002@pbx.example.com`.
 4. Use **Answer**, **Decline**, **Hang up**, and **Mute** as appropriate. During a connected call, the keypad sends DTMF. Choose your microphone and speaker between calls under **Menu → Settings**.
 
-The phone-sized window supports light and dark appearances. Search or filter recent calls in **History**. Selecting a call or a saved contact fills the keypad. Press **Call** to place the call. **Menu → Profile** lets you edit your display name and description or log out. The latest 500 calls, contacts, and profile are stored locally per SIP account.
+The app supports light and dark appearances, or follows the system setting. Search or filter recent calls in **History**. Selecting a call or a saved contact fills the keypad. Press **Call** to place the call. **Menu → Profile** lets you edit your display name and description or log out. The latest 500 calls, contacts, and profile are stored locally per SIP account.
 
 To save both sides of connected calls, turn on the **Record calls** switch in **Menu → Settings**. Recording is off by default, applies to the next call, and shows a red "● Recording" label during the call. In **Call history**, tap the record icon on a call to open its recording controls: play, pause, stop, share, and delete (with confirmation). Share opens the Android share sheet, or shows the file in your file manager on desktop. On Android the app fills the whole screen and keeps controls clear of system bars.
 
